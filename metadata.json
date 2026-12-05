@@ -1,0 +1,6 @@
+{
+  "name": "KentePay Activation",
+  "description": "Mobile-first merchant activation fee payment portal and record-keeping dashboard powered by Paystack Ghana.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
