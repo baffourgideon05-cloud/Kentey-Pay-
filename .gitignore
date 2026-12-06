@@ -3,9 +3,11 @@ build/
 dist/
 coverage/
 data/
+.netlify/
 *.db
 *.db-shm
 *.db-wal
+DRAFT_firestore.rules
 .DS_Store
 *.log
 .env*

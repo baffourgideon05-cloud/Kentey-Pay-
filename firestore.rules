@@ -1,0 +1,322 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net: Deny all unspecified paths by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // --- Reusable Security Primitives ---
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerified() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'baffourgideon05@gmail.com' ||
+        request.auth.token.email == 'linebirdfacilitiesmanagement@gmail.com'
+      );
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerified() &&
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
+    function isValidShortString(val, minLen, maxLen) {
+      return val is string && val.size() >= minLen && val.size() <= maxLen;
+    }
+
+    // --- Validation Blueprints ---
+    function isValidSiteConfig(data) {
+      return data.keys().hasAll([
+          'theme',
+          'content',
+          'menu',
+          'activationFeeGhs',
+          'paystackPublicKey',
+          'paystackConfigured',
+          'createAccountLink',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'theme',
+          'content',
+          'menu',
+          'activationFeeGhs',
+          'paystackPublicKey',
+          'paystackConfigured',
+          'createAccountLink',
+          'updatedAt'
+        ])
+        && data.theme is map
+        && data.theme.keys().size() <= 20
+        && data.content is map
+        && data.content.keys().size() <= 40
+        && data.menu is list
+        && data.menu.size() >= 1
+        && data.menu.size() <= 30
+        && data.menu[0] is map
+        && data.activationFeeGhs is number
+        && data.activationFeeGhs > 0
+        && data.activationFeeGhs <= 1000000
+        && isValidShortString(data.paystackPublicKey, 0, 200)
+        && data.paystackConfigured is bool
+        && isValidShortString(data.createAccountLink, 0, 500)
+        && data.updatedAt == request.time;
+    }
+
+    function isValidTutorialVideo(data) {
+      return data.keys().hasAll([
+          'title',
+          'description',
+          'videoUrl',
+          'mimeType',
+          'fileSizeBytes',
+          'sortOrder',
+          'isPublished',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'title',
+          'description',
+          'videoUrl',
+          'mimeType',
+          'fileSizeBytes',
+          'sortOrder',
+          'isPublished',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidShortString(data.title, 2, 160)
+        && isValidShortString(data.description, 0, 1500)
+        && isValidShortString(data.videoUrl, 4, 1000)
+        && isValidShortString(data.mimeType, 1, 60)
+        && data.fileSizeBytes is number
+        && data.fileSizeBytes >= 0
+        && data.sortOrder is number
+        && data.sortOrder >= 0
+        && data.sortOrder <= 10000
+        && data.isPublished is bool
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidCustomerRecord(data) {
+      return data.keys().hasAll([
+          'ownerUid',
+          'fullName',
+          'storeName',
+          'email',
+          'phone',
+          'recommendedBy',
+          'amountPaid',
+          'paymentReference',
+          'paymentChannel',
+          'paymentStatus',
+          'paidAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid',
+          'fullName',
+          'storeName',
+          'email',
+          'phone',
+          'recommendedBy',
+          'amountPaid',
+          'paymentReference',
+          'paymentChannel',
+          'paymentStatus',
+          'paidAt',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerUid)
+        && isValidShortString(data.fullName, 2, 120)
+        && isValidShortString(data.storeName, 2, 120)
+        && isValidShortString(data.email, 3, 160)
+        && isValidShortString(data.phone, 7, 32)
+        && isValidShortString(data.recommendedBy, 0, 120)
+        && data.amountPaid is number
+        && data.amountPaid >= 0
+        && data.amountPaid <= 1000000
+        && isValidShortString(data.paymentReference, 0, 80)
+        && isValidShortString(data.paymentChannel, 0, 60)
+        && (data.paymentStatus == 'pending' || data.paymentStatus == 'paid')
+        && isValidShortString(data.paidAt, 0, 64)
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidPaymentAttempt(data) {
+      return data.keys().hasAll([
+          'ownerUid',
+          'customerId',
+          'reference',
+          'expectedAmountPesewas',
+          'currency',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerUid',
+          'customerId',
+          'reference',
+          'expectedAmountPesewas',
+          'currency',
+          'status',
+          'createdAt',
+          'updatedAt'
+        ])
+        && isValidId(data.ownerUid)
+        && isValidId(data.customerId)
+        && isValidShortString(data.reference, 6, 80)
+        && data.reference.matches('^[a-zA-Z0-9_\\-]+$')
+        && data.expectedAmountPesewas is number
+        && data.expectedAmountPesewas > 0
+        && data.currency == 'GHS'
+        && (data.status == 'pending' || data.status == 'paid')
+        && data.createdAt is timestamp
+        && data.updatedAt == request.time;
+    }
+
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['email', 'role', 'createdAt'])
+        && data.keys().hasOnly(['email', 'role', 'createdAt'])
+        && isValidShortString(data.email, 3, 160)
+        && data.role == 'admin'
+        && data.createdAt == request.time;
+    }
+
+    // Startup connection check document
+    match /test/{docId} {
+      allow get: if isValidId(docId) && docId == 'connection';
+      allow list, write: if false;
+    }
+
+    // Public storefront theme, content, menu, and Paystack public key
+    match /siteConfig/{configId} {
+      allow get: if isValidId(configId) && configId == 'public';
+      allow list: if false;
+      allow create: if isAdmin()
+        && isValidId(configId)
+        && configId == 'public'
+        && isValidSiteConfig(incoming());
+      allow update: if isAdmin()
+        && isValidId(configId)
+        && configId == 'public'
+        && isValidSiteConfig(incoming());
+      allow delete: if false;
+    }
+
+    // Tutorial videos (customers can read published videos; admins manage all)
+    match /tutorialVideos/{videoId} {
+      allow get: if isValidId(videoId) && (existing().isPublished == true || isAdmin());
+      allow list: if resource.data.isPublished == true || isAdmin();
+      allow create: if isAdmin()
+        && isValidId(videoId)
+        && isValidTutorialVideo(incoming())
+        && incoming().createdAt == request.time;
+      allow update: if isAdmin()
+        && isValidId(videoId)
+        && isValidTutorialVideo(incoming())
+        && incoming().createdAt == existing().createdAt;
+      allow delete: if isAdmin() && isValidId(videoId);
+    }
+
+    // Customer PII & payment records (strictly owner or admin; never self-marked paid)
+    match /customers/{customerId} {
+      allow get: if isValidId(customerId)
+        && ((isVerified() && existing().ownerUid == request.auth.uid) || isAdmin());
+      allow list: if (isVerified() && resource.data.ownerUid == request.auth.uid) || isAdmin();
+      allow create: if isValidId(customerId)
+        && isValidCustomerRecord(incoming())
+        && incoming().createdAt == request.time
+        && (
+          isAdmin() || (
+            isVerified()
+            && incoming().ownerUid == request.auth.uid
+            && incoming().paymentStatus == 'pending'
+            && incoming().amountPaid == 0
+            && incoming().paymentReference == ''
+            && incoming().paidAt == ''
+          )
+        );
+      allow update: if isVerified()
+        && isValidId(customerId)
+        && isValidCustomerRecord(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().ownerUid == existing().ownerUid
+        && (
+          isAdmin() || (
+            existing().ownerUid == request.auth.uid
+            && existing().paymentStatus != 'paid'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'fullName',
+              'storeName',
+              'phone',
+              'recommendedBy',
+              'updatedAt'
+            ])
+          )
+        );
+      allow delete: if isAdmin() && isValidId(customerId);
+    }
+
+    // Paystack payment attempts (strictly owner or admin; linked to existing customer doc)
+    match /paymentAttempts/{attemptId} {
+      allow get: if isValidId(attemptId)
+        && ((isVerified() && existing().ownerUid == request.auth.uid) || isAdmin());
+      allow list: if (isVerified() && resource.data.ownerUid == request.auth.uid) || isAdmin();
+      allow create: if isValidId(attemptId)
+        && isValidPaymentAttempt(incoming())
+        && incoming().createdAt == request.time
+        && exists(/databases/$(database)/documents/customers/$(incoming().customerId))
+        && (
+          isAdmin() || (
+            isVerified()
+            && incoming().ownerUid == request.auth.uid
+            && incoming().status == 'pending'
+          )
+        );
+      allow update: if isAdmin()
+        && isValidId(attemptId)
+        && isValidPaymentAttempt(incoming())
+        && incoming().createdAt == existing().createdAt
+        && incoming().ownerUid == existing().ownerUid
+        && incoming().customerId == existing().customerId;
+      allow delete: if isAdmin() && isValidId(attemptId);
+    }
+
+    // Admin registry
+    match /admins/{adminUid} {
+      allow get: if isValidId(adminUid) && (isAdmin() || (isVerified() && request.auth.uid == adminUid));
+      allow list: if isAdmin();
+      allow create, update: if isAdmin() && isValidId(adminUid) && isValidAdminUser(incoming());
+      allow delete: if isAdmin() && isValidId(adminUid);
+    }
+  }
+}

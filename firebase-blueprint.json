@@ -1,0 +1,321 @@
+{
+  "entities": {
+    "SiteConfig": {
+      "title": "SiteConfig",
+      "description": "Public storefront configuration including theme colors, typography, editorial copy, menu structure, activation fee, and Paystack public key.",
+      "type": "object",
+      "properties": {
+        "theme": {
+          "type": "object",
+          "description": "Theme color palette and selected font family."
+        },
+        "content": {
+          "type": "object",
+          "description": "Site name, logo URL, headings, descriptions, and contact information."
+        },
+        "menu": {
+          "type": "array",
+          "description": "Navigation menu items with header/footer visibility and customer visibility toggles."
+        },
+        "activationFeeGhs": {
+          "type": "number",
+          "description": "Merchant activation fee amount in Ghana Cedis (GHS)."
+        },
+        "paystackPublicKey": {
+          "type": "string",
+          "description": "Paystack public key used by the checkout widget.",
+          "maxLength": 200
+        },
+        "paystackConfigured": {
+          "type": "boolean",
+          "description": "Indicates whether Paystack checkout credentials are configured."
+        },
+        "createAccountLink": {
+          "type": "string",
+          "format": "uri",
+          "description": "External URL where verified customers are redirected to create their store account.",
+          "maxLength": 500
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the storefront configuration was last updated."
+        }
+      },
+      "required": [
+        "theme",
+        "content",
+        "menu",
+        "activationFeeGhs",
+        "paystackPublicKey",
+        "paystackConfigured",
+        "createAccountLink",
+        "updatedAt"
+      ]
+    },
+    "TutorialVideo": {
+      "title": "TutorialVideo",
+      "description": "Customer onboarding tutorial video metadata and download/playback URL.",
+      "type": "object",
+      "properties": {
+        "title": {
+          "type": "string",
+          "description": "Tutorial video title shown to customers.",
+          "minLength": 2,
+          "maxLength": 160
+        },
+        "description": {
+          "type": "string",
+          "description": "Short guide explaining what the video demonstrates.",
+          "maxLength": 1500
+        },
+        "videoUrl": {
+          "type": "string",
+          "description": "Streaming endpoint or HTTPS URL of the tutorial video.",
+          "minLength": 4,
+          "maxLength": 1000
+        },
+        "mimeType": {
+          "type": "string",
+          "description": "MIME type of the video asset.",
+          "maxLength": 60
+        },
+        "fileSizeBytes": {
+          "type": "number",
+          "description": "Video size in bytes."
+        },
+        "sortOrder": {
+          "type": "number",
+          "description": "Display sequence order."
+        },
+        "isPublished": {
+          "type": "boolean",
+          "description": "Whether the tutorial video is visible to customers."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update timestamp."
+        }
+      },
+      "required": [
+        "title",
+        "description",
+        "videoUrl",
+        "mimeType",
+        "fileSizeBytes",
+        "sortOrder",
+        "isPublished",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "CustomerRecord": {
+      "title": "CustomerRecord",
+      "description": "Merchant activation registration and payment status record (excludes password hashes).",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "description": "Firebase UID of the authenticated owner or admin who recorded this customer.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "fullName": {
+          "type": "string",
+          "description": "Merchant full name.",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "storeName": {
+          "type": "string",
+          "description": "Merchant store name.",
+          "minLength": 2,
+          "maxLength": 120
+        },
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Merchant email address.",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "phone": {
+          "type": "string",
+          "description": "Merchant phone number.",
+          "minLength": 7,
+          "maxLength": 32
+        },
+        "recommendedBy": {
+          "type": "string",
+          "description": "Optional referrer name or code.",
+          "maxLength": 120
+        },
+        "amountPaid": {
+          "type": "number",
+          "description": "Verified activation amount paid in GHS."
+        },
+        "paymentReference": {
+          "type": "string",
+          "description": "Paystack transaction reference.",
+          "maxLength": 80
+        },
+        "paymentChannel": {
+          "type": "string",
+          "description": "Paystack payment channel (mobile_money, card, bank, etc.).",
+          "maxLength": 60
+        },
+        "paymentStatus": {
+          "type": "string",
+          "description": "Payment verification status.",
+          "enum": ["pending", "paid"]
+        },
+        "paidAt": {
+          "type": "string",
+          "description": "ISO timestamp when Paystack confirmed payment.",
+          "maxLength": 64
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable record creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last record update timestamp."
+        }
+      },
+      "required": [
+        "ownerUid",
+        "fullName",
+        "storeName",
+        "email",
+        "phone",
+        "recommendedBy",
+        "amountPaid",
+        "paymentReference",
+        "paymentChannel",
+        "paymentStatus",
+        "paidAt",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "PaymentAttempt": {
+      "title": "PaymentAttempt",
+      "description": "Audit log of initialized Paystack payment references and verification status.",
+      "type": "object",
+      "properties": {
+        "ownerUid": {
+          "type": "string",
+          "description": "Authenticated creator UID.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "customerId": {
+          "type": "string",
+          "description": "Document ID of the associated customer record.",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "reference": {
+          "type": "string",
+          "description": "Paystack transaction reference.",
+          "minLength": 6,
+          "maxLength": 80,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "expectedAmountPesewas": {
+          "type": "number",
+          "description": "Expected payment amount in pesewas."
+        },
+        "currency": {
+          "type": "string",
+          "description": "Payment currency code.",
+          "enum": ["GHS"]
+        },
+        "status": {
+          "type": "string",
+          "description": "Attempt verification state.",
+          "enum": ["pending", "paid"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Immutable creation timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update timestamp."
+        }
+      },
+      "required": [
+        "ownerUid",
+        "customerId",
+        "reference",
+        "expectedAmountPesewas",
+        "currency",
+        "status",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Authorized admin profile keyed by Firebase UID.",
+      "type": "object",
+      "properties": {
+        "email": {
+          "type": "string",
+          "format": "email",
+          "description": "Verified administrator email address.",
+          "minLength": 3,
+          "maxLength": 160
+        },
+        "role": {
+          "type": "string",
+          "description": "Admin role assignment.",
+          "enum": ["admin"]
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Timestamp when admin entry was created."
+        }
+      },
+      "required": ["email", "role", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/siteConfig/{configId}": {
+      "schema": { "$ref": "#/entities/SiteConfig" },
+      "description": "Public storefront theme, content, menu, and activation fee configuration (document ID: public)."
+    },
+    "/tutorialVideos/{videoId}": {
+      "schema": { "$ref": "#/entities/TutorialVideo" },
+      "description": "After-payment onboarding tutorial videos managed by admins and viewed by customers when published."
+    },
+    "/customers/{customerId}": {
+      "schema": { "$ref": "#/entities/CustomerRecord" },
+      "description": "Customer activation records with strict PII isolation (readable/writable only by owner or admin)."
+    },
+    "/paymentAttempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/PaymentAttempt" },
+      "description": "Paystack payment attempt audit trail linked to customer records."
+    },
+    "/admins/{adminUid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Role lookup collection identifying authorized portal administrators."
+    }
+  }
+}

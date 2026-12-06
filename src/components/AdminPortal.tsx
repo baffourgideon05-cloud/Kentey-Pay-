@@ -4,12 +4,16 @@ import {
   ArrowUp,
   CheckCircle2,
   Clock,
+  Cloud,
   Download,
   FileText,
   LayoutList,
+  Lock,
   LogOut,
+  Mail,
   Palette,
   Plus,
+  RefreshCw,
   RotateCcw,
   Search,
   Settings as SettingsIcon,
@@ -18,9 +22,9 @@ import {
   Upload,
   Users,
   Video,
+  Eye,
 } from 'lucide-react';
 import {
-  lazy,
   Suspense,
   useCallback,
   useEffect,
@@ -28,7 +32,19 @@ import {
   type ChangeEvent,
   type FormEvent,
 } from 'react';
+import type { User as FirebaseUser } from 'firebase/auth';
 import { api, formatDateTime, formatGhs } from '../lib/api.ts';
+import {
+  hasRealFirebaseConfig,
+  signInAdminWithGoogle,
+  signOutFirebase,
+  subscribeToFirebaseAuth,
+} from '../lib/firebase.ts';
+import {
+  syncCustomersToFirestore,
+  syncSiteConfigToFirestore,
+  syncTutorialVideosToFirestore,
+} from '../lib/firestoreStore.ts';
 import type {
   AdminCustomerSummary,
   AdminSettingsView,
@@ -38,16 +54,28 @@ import type {
   PublicSiteConfig,
   ThemeConfig,
 } from '../types.ts';
+import { lazyWithRetry } from '../lib/lazyWithRetry.ts';
 import { ResilientImage } from './ResilientImage.tsx';
 
-const PaymentTrendsSection = lazy(() =>
+const PaymentTrendsSection = lazyWithRetry(() =>
   import('./PaymentTrendsSection.tsx').then((m) => ({ default: m.PaymentTrendsSection })),
 );
-const AdminVideosSection = lazy(() =>
+const AdminVideosSection = lazyWithRetry(() =>
   import('./AdminVideosSection.tsx').then((m) => ({ default: m.AdminVideosSection })),
 );
+const AdminEmailSection = lazyWithRetry(() =>
+  import('./AdminEmailSection.tsx').then((m) => ({ default: m.AdminEmailSection })),
+);
 
-type AdminTab = 'customers' | 'trends' | 'videos' | 'settings' | 'theme' | 'content' | 'menu';
+type AdminTab =
+  | 'customers'
+  | 'trends'
+  | 'videos'
+  | 'email'
+  | 'settings'
+  | 'theme'
+  | 'content'
+  | 'menu';
 
 const FONT_OPTIONS: FontChoice[] = [
   'Plus Jakarta Sans',
@@ -64,6 +92,8 @@ interface AdminPortalProps {
   adminEmail: string;
   site: PublicSiteConfig;
   onSiteUpdated: (next: PublicSiteConfig) => void;
+  onAdminMenuLoaded?: (menu: MenuItem[]) => void;
+  onOpenPagePreview?: (slug: string) => void;
   onExitAdmin: () => void;
   onLogout: () => void;
 }
@@ -73,6 +103,8 @@ export function AdminPortal({
   adminEmail,
   site,
   onSiteUpdated,
+  onAdminMenuLoaded,
+  onOpenPagePreview,
   onExitAdmin,
   onLogout,
 }: AdminPortalProps) {
@@ -110,14 +142,19 @@ export function AdminPortal({
 
   // Menu state
   const [menuDraft, setMenuDraft] = useState<MenuItem[]>(site.menu);
+  const [adminMenuReady, setAdminMenuReady] = useState(false);
   const [newMenuLabel, setNewMenuLabel] = useState('');
   const [newMenuType, setNewMenuType] = useState<'builtin' | 'custom' | 'external'>('custom');
   const [newMenuBuiltinSlug, setNewMenuBuiltinSlug] = useState('about');
   const [newMenuSlug, setNewMenuSlug] = useState('');
   const [newMenuUrl, setNewMenuUrl] = useState('');
   const [newMenuPageBody, setNewMenuPageBody] = useState('');
-  const [newMenuShowToCustomer, setNewMenuShowToCustomer] = useState(true);
+  const [newMenuAccess, setNewMenuAccess] = useState<'public' | 'hidden' | 'admin'>('public');
   const [savingMenu, setSavingMenu] = useState(false);
+
+  // Firebase Cloud Database sync state (Admin Portal only)
+  const [firebaseUser, setFirebaseUser] = useState<FirebaseUser | null>(null);
+  const [cloudSyncing, setCloudSyncing] = useState(false);
 
   const notify = useCallback((type: 'ok' | 'err', text: string) => {
     setToast({ type, text });
@@ -127,13 +164,23 @@ export function AdminPortal({
   }, []);
 
   useEffect(() => {
+    if (!hasRealFirebaseConfig) return;
+    const unsubscribe = subscribeToFirebaseAuth((user) => {
+      setFirebaseUser(user);
+    });
+    return unsubscribe;
+  }, []);
+
+  useEffect(() => {
     setThemeDraft(site.theme);
     setContentDraft(site.content);
     setThemeSiteNameDraft(site.content.siteName);
     setThemeHeroTitleDraft(site.content.heroTitle);
     setThemeHeroSubDraft(site.content.heroSubtitle);
-    setMenuDraft(site.menu);
-  }, [site]);
+    if (!adminMenuReady) {
+      setMenuDraft(site.menu);
+    }
+  }, [site, adminMenuReady]);
 
   const fetchCustomers = useCallback(async () => {
     if (!adminToken) return;
@@ -154,7 +201,7 @@ export function AdminPortal({
   }, [adminToken, search, fromDate, toDate, statusFilter]);
 
   useEffect(() => {
-    if (adminToken && activeTab === 'customers') {
+    if (adminToken && (activeTab === 'customers' || activeTab === 'email')) {
       void fetchCustomers();
     }
   }, [adminToken, activeTab, fetchCustomers]);
@@ -172,6 +219,19 @@ export function AdminPortal({
       })
       .catch((err) => {
         notify('err', err instanceof Error ? err.message : 'Failed to load settings.');
+      });
+
+    api
+      .adminGetMenu(adminToken)
+      .then((res) => {
+        if (Array.isArray(res.menu) && res.menu.length > 0) {
+          setMenuDraft(res.menu);
+          setAdminMenuReady(true);
+          onAdminMenuLoaded?.(res.menu);
+        }
+      })
+      .catch(() => {
+        // Keep fallback site.menu
       });
   }, [adminToken]);
 
@@ -213,7 +273,10 @@ export function AdminPortal({
       const res = await fetch(`/api/admin/customers/export?${qs.toString()}`, {
         headers: { Authorization: `Bearer ${adminToken}` },
       });
-      if (!res.ok) throw new Error('Could not export CSV.');
+      const contentType = (res.headers.get('content-type') || '').toLowerCase();
+      if (!res.ok || contentType.includes('text/html')) {
+        throw new Error('Could not export CSV from server.');
+      }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
@@ -225,6 +288,51 @@ export function AdminPortal({
       URL.revokeObjectURL(url);
     } catch (err) {
       notify('err', err instanceof Error ? err.message : 'CSV export failed.');
+    }
+  }
+
+  async function handleConnectCloudDb() {
+    setCloudSyncing(true);
+    try {
+      const user = await signInAdminWithGoogle();
+      setFirebaseUser(user);
+      notify('ok', `Connected cloud database as ${user.email || 'admin'}.`);
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Google sign-in was cancelled or failed.');
+    } finally {
+      setCloudSyncing(false);
+    }
+  }
+
+  async function handleDisconnectCloudDb() {
+    try {
+      await signOutFirebase();
+      setFirebaseUser(null);
+      notify('ok', 'Disconnected Firebase cloud session.');
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Could not sign out.');
+    }
+  }
+
+  async function handleSyncAllToCloud() {
+    if (!adminToken || !firebaseUser) return;
+    setCloudSyncing(true);
+    try {
+      await syncSiteConfigToFirestore(site);
+      const [custRes, vidRes] = await Promise.all([
+        api.adminCustomers(adminToken, {}),
+        api.adminListVideos(adminToken),
+      ]);
+      const customerCount = await syncCustomersToFirestore(custRes.customers || []);
+      const videoCount = await syncTutorialVideosToFirestore(vidRes.videos || []);
+      notify(
+        'ok',
+        `Cloud database synced: storefront config, ${customerCount} customer records, and ${videoCount} tutorial videos.`,
+      );
+    } catch (err) {
+      notify('err', err instanceof Error ? err.message : 'Cloud database sync failed.');
+    } finally {
+      setCloudSyncing(false);
     }
   }
 
@@ -242,6 +350,9 @@ export function AdminPortal({
       setSettingsForm(res.settings);
       setPaystackSecInput('');
       onSiteUpdated(res.site);
+      if (firebaseUser) {
+        void syncSiteConfigToFirestore(res.site).catch(() => {});
+      }
       notify('ok', 'Payment settings saved and reflected live for customers.');
     } catch (err) {
       notify('err', err instanceof Error ? err.message : 'Failed to save settings.');
@@ -262,7 +373,11 @@ export function AdminPortal({
         heroTitle: themeHeroTitleDraft.trim() || contentDraft.heroTitle,
         heroSubtitle: themeHeroSubDraft.trim() || contentDraft.heroSubtitle,
       });
-      onSiteUpdated(contentRes.site || themeRes.site);
+      const updatedSite = contentRes.site || themeRes.site;
+      onSiteUpdated(updatedSite);
+      if (firebaseUser) {
+        void syncSiteConfigToFirestore(updatedSite).catch(() => {});
+      }
       notify('ok', 'Theme and homepage styles updated live for all visitors.');
     } catch (err) {
       notify('err', err instanceof Error ? err.message : 'Failed to save theme.');
@@ -278,6 +393,9 @@ export function AdminPortal({
       const res = await api.adminResetTheme(adminToken);
       setThemeDraft(res.theme);
       onSiteUpdated(res.site);
+      if (firebaseUser) {
+        void syncSiteConfigToFirestore(res.site).catch(() => {});
+      }
       notify('ok', 'Theme reset to default palette.');
     } catch (err) {
       notify('err', err instanceof Error ? err.message : 'Failed to reset theme.');
@@ -316,6 +434,9 @@ export function AdminPortal({
     try {
       const res = await api.adminSaveContent(adminToken, contentDraft);
       onSiteUpdated(res.site);
+      if (firebaseUser) {
+        void syncSiteConfigToFirestore(res.site).catch(() => {});
+      }
       notify('ok', 'Website content saved and published live.');
     } catch (err) {
       notify('err', err instanceof Error ? err.message : 'Failed to save content.');
@@ -364,6 +485,9 @@ export function AdminPortal({
             .replace(/-+/g, '-')
             .replace(/^-|-$/g, '') || `page-${Date.now()}`;
 
+    const isAdminOnly = newMenuAccess === 'admin';
+    const isPublic = newMenuAccess === 'public';
+
     const item: MenuItem = {
       id: `menu-${Date.now()}`,
       label,
@@ -375,9 +499,10 @@ export function AdminPortal({
         newMenuType === 'custom'
           ? newMenuPageBody.trim() || `Information about ${label}.`
           : undefined,
-      showToCustomer: newMenuShowToCustomer,
-      showInHeader: newMenuShowToCustomer,
-      showInFooter: newMenuShowToCustomer,
+      adminOnly: isAdminOnly,
+      showToCustomer: isPublic,
+      showInHeader: isPublic,
+      showInFooter: isPublic,
       sortOrder: menuDraft.length,
     };
 
@@ -386,7 +511,7 @@ export function AdminPortal({
     setNewMenuSlug('');
     setNewMenuUrl('');
     setNewMenuPageBody('');
-    setNewMenuShowToCustomer(true);
+    setNewMenuAccess('public');
   }
 
   async function handleSaveMenu() {
@@ -395,8 +520,13 @@ export function AdminPortal({
     try {
       const res = await api.adminSaveMenu(adminToken, menuDraft);
       setMenuDraft(res.menu);
+      setAdminMenuReady(true);
+      onAdminMenuLoaded?.(res.menu);
       onSiteUpdated(res.site);
-      notify('ok', 'Navigation menu updated in header and footer.');
+      if (firebaseUser) {
+        void syncSiteConfigToFirestore(res.site).catch(() => {});
+      }
+      notify('ok', 'Navigation menu & page access updated.');
     } catch (err) {
       notify('err', err instanceof Error ? err.message : 'Failed to save menu.');
     } finally {
@@ -410,7 +540,12 @@ export function AdminPortal({
     try {
       const res = await api.adminResetMenu(adminToken);
       setMenuDraft(res.menu);
+      setAdminMenuReady(true);
+      onAdminMenuLoaded?.(res.menu);
       onSiteUpdated(res.site);
+      if (firebaseUser) {
+        void syncSiteConfigToFirestore(res.site).catch(() => {});
+      }
       notify('ok', 'Default menu restored.');
     } catch (err) {
       notify('err', err instanceof Error ? err.message : 'Failed to reset menu.');
@@ -423,10 +558,11 @@ export function AdminPortal({
     { id: 'customers', label: 'Customers & Payments', icon: Users },
     { id: 'trends', label: 'Payment Trends', icon: TrendingUp },
     { id: 'videos', label: 'Tutorial Videos', icon: Video },
+    { id: 'email', label: 'Email & Brevo', icon: Mail },
     { id: 'settings', label: 'Settings & Paystack', icon: SettingsIcon },
     { id: 'theme', label: 'Theme Customizer', icon: Palette },
     { id: 'content', label: 'Content & Photos', icon: FileText },
-    { id: 'menu', label: 'Menu Customizer', icon: LayoutList },
+    { id: 'menu', label: 'Menu & Access Control', icon: LayoutList },
   ];
 
   return (
@@ -702,6 +838,9 @@ export function AdminPortal({
                               <td className="py-3 px-4">
                                 <div className="font-semibold text-slate-900">{c.fullName}</div>
                                 <div className="text-xs text-slate-500">{c.email}</div>
+                                <div className="text-[11px] text-slate-500 mt-0.5">
+                                  {c.hasAccount ? 'Client Account Active' : 'Guest Checkout'}
+                                </div>
                               </td>
                               <td className="py-3 px-4 font-medium text-slate-800">{c.storeName}</td>
                               <td className="py-3 px-4 tabular-nums text-slate-700">{c.phone}</td>
@@ -743,6 +882,9 @@ export function AdminPortal({
                               <div className="font-semibold text-slate-900">{c.fullName}</div>
                               <div className="text-xs text-slate-500">
                                 {c.storeName} · {c.email}
+                              </div>
+                              <div className="text-[11px] text-slate-500 mt-0.5">
+                                {c.hasAccount ? 'Client Account Active' : 'Guest Checkout'}
                               </div>
                             </div>
                             {c.paymentStatus === 'paid' ? (
@@ -808,9 +950,27 @@ export function AdminPortal({
               <AdminVideosSection
                 token={adminToken}
                 content={site.content}
-                menu={site.menu}
+                menu={menuDraft}
                 onSiteUpdated={onSiteUpdated}
                 onGoToMenu={() => setActiveTab('menu')}
+                onNotify={notify}
+              />
+            </Suspense>
+          )}
+
+          {/* TAB 4: EMAIL & BREVO */}
+          {activeTab === 'email' && (
+            <Suspense
+              fallback={
+                <div className="bg-white rounded-xl border border-slate-200 p-8 text-center text-sm text-slate-500">
+                  Loading Brevo email manager...
+                </div>
+              }
+            >
+              <AdminEmailSection
+                token={adminToken}
+                customers={summary?.customers ?? []}
+                siteName={site.content.siteName}
                 onNotify={notify}
               />
             </Suspense>
@@ -921,6 +1081,71 @@ export function AdminPortal({
                 {savingSettings ? 'Saving...' : 'Save Settings'}
               </button>
             </form>
+          )}
+
+          {activeTab === 'settings' && hasRealFirebaseConfig && (
+            <div className="bg-white rounded-xl border border-slate-200 p-5 sm:p-7 space-y-4 max-w-2xl mt-5">
+              <div className="flex items-start justify-between gap-4 flex-wrap">
+                <div className="flex items-start gap-3">
+                  <div className="rounded-xl bg-emerald-50 p-2.5 text-emerald-800 shrink-0">
+                    <Cloud className="w-5 h-5" aria-hidden="true" />
+                  </div>
+                  <div>
+                    <h2 className="text-base font-bold text-slate-900">
+                      Cloud Database Backup &amp; Sync (Firebase Firestore)
+                    </h2>
+                    <p className="text-xs text-slate-500 mt-0.5">
+                      Persist storefront theme, menu, tutorial videos, and customer payment
+                      records in Firestore so Netlify and static deploys stay synced across restarts.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              {firebaseUser ? (
+                <div className="space-y-3 pt-2 border-t border-slate-100">
+                  <div className="text-xs text-slate-600">
+                    Signed in to cloud database as{' '}
+                    <span className="font-semibold text-slate-900">{firebaseUser.email}</span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-3">
+                    <button
+                      type="button"
+                      disabled={cloudSyncing}
+                      onClick={handleSyncAllToCloud}
+                      className="min-h-[42px] inline-flex items-center gap-2 rounded-xl bg-emerald-800 text-white px-4 py-2 text-sm font-semibold hover:bg-emerald-900 disabled:opacity-60 cursor-pointer"
+                    >
+                      <RefreshCw
+                        className={`w-4 h-4 ${cloudSyncing ? 'animate-spin' : ''}`}
+                        aria-hidden="true"
+                      />
+                      <span>
+                        {cloudSyncing ? 'Syncing...' : 'Sync Storefront, Videos & Customers'}
+                      </span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={handleDisconnectCloudDb}
+                      className="min-h-[42px] rounded-xl border border-slate-300 px-4 py-2 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                    >
+                      Disconnect Cloud Session
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <div className="pt-2 border-t border-slate-100">
+                  <button
+                    type="button"
+                    disabled={cloudSyncing}
+                    onClick={handleConnectCloudDb}
+                    className="min-h-[42px] inline-flex items-center gap-2 rounded-xl border border-slate-300 bg-white px-4 py-2 text-sm font-semibold text-slate-800 hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
+                  >
+                    <Cloud className="w-4 h-4 text-emerald-700" aria-hidden="true" />
+                    <span>{cloudSyncing ? 'Connecting...' : 'Connect Google Account for Cloud Sync'}</span>
+                  </button>
+                </div>
+              )}
+            </div>
           )}
 
           {/* TAB 3: THEME CUSTOMIZER */}
@@ -1511,103 +1736,137 @@ export function AdminPortal({
                 </div>
 
                 <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl">
-                  {menuDraft.map((item, idx) => (
-                    <div key={item.id} className="p-4 space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-3">
-                        <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[200px]">
-                          <input
-                            type="text"
-                            aria-label="Menu label"
-                            value={item.label}
-                            onChange={(e) => updateMenuItem(idx, { label: e.target.value })}
-                            className="min-h-[40px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-900 w-44"
-                          />
-                          <span className="text-xs text-slate-500 font-mono-tabular">
-                            /{item.slug} · {item.type}
-                          </span>
-                        </div>
+                  {menuDraft.map((item, idx) => {
+                    const accessMode: 'public' | 'hidden' | 'admin' = item.adminOnly
+                      ? 'admin'
+                      : item.showToCustomer === false
+                        ? 'hidden'
+                        : 'public';
+                    const isRestricted = accessMode !== 'public';
 
-                        <div className="flex flex-wrap items-center gap-3">
-                          <label className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-800 cursor-pointer">
+                    return (
+                      <div key={item.id} className="p-4 space-y-3">
+                        <div className="flex flex-wrap items-center justify-between gap-3">
+                          <div className="flex flex-wrap items-center gap-2 flex-1 min-w-[200px]">
                             <input
-                              type="checkbox"
-                              checked={item.showToCustomer !== false}
+                              type="text"
+                              aria-label="Menu label"
+                              value={item.label}
+                              onChange={(e) => updateMenuItem(idx, { label: e.target.value })}
+                              className="min-h-[40px] rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-900 w-44"
+                            />
+                            <span className="text-xs text-slate-500 font-mono-tabular">
+                              /{item.slug} · {item.type}
+                            </span>
+                            {accessMode === 'admin' && (
+                              <span className="inline-flex items-center gap-1 rounded-md bg-slate-900 text-white px-2 py-0.5 text-[11px] font-semibold">
+                                <Lock className="w-3 h-3" aria-hidden="true" />
+                                <span>Admin Only</span>
+                              </span>
+                            )}
+                            {accessMode === 'hidden' && (
+                              <span className="inline-flex items-center rounded-md bg-amber-100 text-amber-900 px-2 py-0.5 text-[11px] font-semibold">
+                                Hidden
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-3">
+                            <select
+                              aria-label={`Access level for ${item.label}`}
+                              value={accessMode}
                               onChange={(e) => {
-                                const visible = e.target.checked;
+                                const next = e.target.value as 'public' | 'hidden' | 'admin';
                                 updateMenuItem(idx, {
-                                  showToCustomer: visible,
-                                  showInHeader: visible ? item.showInHeader : false,
-                                  showInFooter: visible ? item.showInFooter : false,
+                                  adminOnly: next === 'admin',
+                                  showToCustomer: next === 'public',
+                                  showInHeader: next === 'public' ? item.showInHeader : false,
+                                  showInFooter: next === 'public' ? item.showInFooter : false,
                                 });
                               }}
-                            />
-                            <span>Show to Customers</span>
-                          </label>
-                          <label
-                            className={`inline-flex items-center gap-1.5 text-xs ${
-                              item.showToCustomer === false
-                                ? 'text-slate-400 cursor-not-allowed'
-                                : 'text-slate-700 cursor-pointer'
-                            }`}
-                          >
-                            <input
-                              type="checkbox"
-                              disabled={item.showToCustomer === false}
-                              checked={item.showToCustomer !== false && item.showInHeader}
-                              onChange={(e) =>
-                                updateMenuItem(idx, { showInHeader: e.target.checked })
-                              }
-                            />
-                            <span>Header</span>
-                          </label>
-                          <label
-                            className={`inline-flex items-center gap-1.5 text-xs ${
-                              item.showToCustomer === false
-                                ? 'text-slate-400 cursor-not-allowed'
-                                : 'text-slate-700 cursor-pointer'
-                            }`}
-                          >
-                            <input
-                              type="checkbox"
-                              disabled={item.showToCustomer === false}
-                              checked={item.showToCustomer !== false && item.showInFooter}
-                              onChange={(e) =>
-                                updateMenuItem(idx, { showInFooter: e.target.checked })
-                              }
-                            />
-                            <span>Footer</span>
-                          </label>
+                              className="min-h-[36px] rounded-lg border border-slate-300 bg-white px-2.5 py-1 text-xs font-medium text-slate-800"
+                            >
+                              <option value="public">Visible to Clients</option>
+                              <option value="hidden">Hidden from Clients</option>
+                              <option value="admin">Admin Only (Hidden from Clients)</option>
+                            </select>
 
-                          <div className="flex items-center gap-1">
-                            <button
-                              type="button"
-                              onClick={() => moveMenuItem(idx, -1)}
-                              disabled={idx === 0}
-                              aria-label={`Move ${item.label} up`}
-                              className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-30 cursor-pointer"
+                            <label
+                              className={`inline-flex items-center gap-1.5 text-xs ${
+                                isRestricted
+                                  ? 'text-slate-400 cursor-not-allowed'
+                                  : 'text-slate-700 cursor-pointer'
+                              }`}
                             >
-                              <ArrowUp className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => moveMenuItem(idx, 1)}
-                              disabled={idx === menuDraft.length - 1}
-                              aria-label={`Move ${item.label} down`}
-                              className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-30 cursor-pointer"
+                              <input
+                                type="checkbox"
+                                disabled={isRestricted}
+                                checked={!isRestricted && item.showInHeader}
+                                onChange={(e) =>
+                                  updateMenuItem(idx, { showInHeader: e.target.checked })
+                                }
+                              />
+                              <span>Header</span>
+                            </label>
+                            <label
+                              className={`inline-flex items-center gap-1.5 text-xs ${
+                                isRestricted
+                                  ? 'text-slate-400 cursor-not-allowed'
+                                  : 'text-slate-700 cursor-pointer'
+                              }`}
                             >
-                              <ArrowDown className="w-3.5 h-3.5" />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => removeMenuItem(idx)}
-                              aria-label={`Remove ${item.label}`}
-                              className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg border border-red-200 text-red-600 hover:bg-red-50 cursor-pointer"
-                            >
-                              <Trash2 className="w-3.5 h-3.5" />
-                            </button>
+                              <input
+                                type="checkbox"
+                                disabled={isRestricted}
+                                checked={!isRestricted && item.showInFooter}
+                                onChange={(e) =>
+                                  updateMenuItem(idx, { showInFooter: e.target.checked })
+                                }
+                              />
+                              <span>Footer</span>
+                            </label>
+
+                            {item.type !== 'external' && onOpenPagePreview && (
+                              <button
+                                type="button"
+                                onClick={() => onOpenPagePreview(item.slug)}
+                                className="min-h-[36px] inline-flex items-center gap-1 rounded-lg border border-slate-200 px-2.5 py-1 text-xs font-medium text-slate-700 hover:bg-slate-50 cursor-pointer"
+                              >
+                                <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>Open</span>
+                              </button>
+                            )}
+
+                            <div className="flex items-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => moveMenuItem(idx, -1)}
+                                disabled={idx === 0}
+                                aria-label={`Move ${item.label} up`}
+                                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-30 cursor-pointer"
+                              >
+                                <ArrowUp className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => moveMenuItem(idx, 1)}
+                                disabled={idx === menuDraft.length - 1}
+                                aria-label={`Move ${item.label} down`}
+                                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-50 disabled:opacity-30 cursor-pointer"
+                              >
+                                <ArrowDown className="w-3.5 h-3.5" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => removeMenuItem(idx)}
+                                aria-label={`Remove ${item.label}`}
+                                className="min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg border border-red-200 text-red-600 hover:bg-red-50 cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" />
+                              </button>
+                            </div>
                           </div>
                         </div>
-                      </div>
 
                       {item.type === 'custom' && (
                         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2">
@@ -1637,8 +1896,9 @@ export function AdminPortal({
                           className="w-full min-h-[40px] rounded-lg border border-slate-200 px-3 py-1.5 text-xs"
                         />
                       )}
-                    </div>
-                  ))}
+                      </div>
+                    );
+                  })}
                 </div>
               </div>
 
@@ -1658,7 +1918,7 @@ export function AdminPortal({
                       required
                       value={newMenuLabel}
                       onChange={(e) => setNewMenuLabel(e.target.value)}
-                      placeholder="e.g. FAQ or Main Store"
+                      placeholder="e.g. FAQ or Internal SOP"
                       className="w-full min-h-[44px] rounded-xl border border-slate-300 px-3.5 py-2 text-sm"
                     />
                   </div>
@@ -1693,6 +1953,7 @@ export function AdminPortal({
                         <option value="pay">Pay Now</option>
                         <option value="tutorials">Tutorials (Video Guides)</option>
                         <option value="contact">Contact</option>
+                        <option value="register">Create Account</option>
                         <option value="login">Login</option>
                       </select>
                     </div>
@@ -1735,23 +1996,27 @@ export function AdminPortal({
                       rows={3}
                       value={newMenuPageBody}
                       onChange={(e) => setNewMenuPageBody(e.target.value)}
-                      placeholder="Write the text customers will see when they open this page..."
+                      placeholder="Write the text for this page..."
                       className="w-full rounded-xl border border-slate-300 px-3.5 py-2 text-sm"
                     />
                   </div>
                 )}
 
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex flex-wrap items-center gap-4">
-                    <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 cursor-pointer">
-                      <input
-                        type="checkbox"
-                        checked={newMenuShowToCustomer}
-                        onChange={(e) => setNewMenuShowToCustomer(e.target.checked)}
-                      />
-                      <span>Show this page to customers</span>
-                    </label>
-                  </div>
+                <div className="max-w-xs">
+                  <label className="block text-xs font-medium text-slate-700 mb-1">
+                    Who can see &amp; open this page?
+                  </label>
+                  <select
+                    value={newMenuAccess}
+                    onChange={(e) =>
+                      setNewMenuAccess(e.target.value as 'public' | 'hidden' | 'admin')
+                    }
+                    className="w-full min-h-[42px] rounded-xl border border-slate-300 px-3.5 py-2 text-sm bg-white"
+                  >
+                    <option value="public">Visible to Clients (Header &amp; Footer)</option>
+                    <option value="hidden">Hidden from Clients (Disabled)</option>
+                    <option value="admin">Admin Only (Hidden from Clients)</option>
+                  </select>
                 </div>
 
                 <div className="flex items-center gap-3">

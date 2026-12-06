@@ -83,9 +83,10 @@ export function AdminVideosSection({
 
   const tutorialMenuItems = menu.filter((m) => m.slug === 'tutorials');
   const isShownToCustomers =
-    tutorialMenuItems.length === 0 || tutorialMenuItems.some((m) => m.showToCustomer !== false);
+    tutorialMenuItems.length === 0 ||
+    tutorialMenuItems.some((m) => m.showToCustomer !== false && !m.adminOnly);
   const isInHeaderOrFooter = tutorialMenuItems.some(
-    (m) => m.showToCustomer !== false && (m.showInHeader || m.showInFooter),
+    (m) => m.showToCustomer !== false && !m.adminOnly && (m.showInHeader || m.showInFooter),
   );
 
   async function handleCopyLink() {
@@ -271,11 +272,11 @@ export function AdminVideosSection({
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div className="space-y-1">
             <h2 className="text-base font-bold text-slate-900">
-              Customer Tutorial Page Link
+              Customer Tutorial Page &amp; Client Area Link
             </h2>
             <p className="text-xs text-slate-500">
-              Copy and send this page link directly to paid customers so they can watch or download
-              your how-to videos.
+              Visible in your website menu and inside each paid merchant&apos;s Client Area.
+              Videos stay locked until the customer signs in with a verified paid account.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2">
@@ -307,6 +308,15 @@ export function AdminVideosSection({
           {tutorialPageUrl}
         </div>
 
+        {typeof window !== 'undefined' && window.location.hostname.startsWith('ais-dev-') && (
+          <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900">
+            Note: <span className="font-mono">ais-dev-</span> links are private developer preview
+            links and return a Google 403 error to outside visitors. Share your public{' '}
+            <strong>Shared App URL</strong> (<span className="font-mono">ais-pre-...</span>) or
+            deployed Netlify domain with customers.
+          </div>
+        )}
+
         <div className="flex flex-wrap items-center justify-between gap-3 pt-1 text-xs">
           <div className="text-slate-600">
             Status:{' '}
@@ -318,8 +328,8 @@ export function AdminVideosSection({
               {!isShownToCustomers
                 ? 'Hidden from customers (disabled in Menu)'
                 : isInHeaderOrFooter
-                  ? 'Visible in website menu & via direct link'
-                  : 'Active via direct link only (unlisted from header/footer menu)'}
+                  ? 'Visible in website menu & Client Area (paid customers only)'
+                  : 'Accessible via Client Area & direct link only (unlisted from header/footer menu)'}
             </span>
           </div>
           <button

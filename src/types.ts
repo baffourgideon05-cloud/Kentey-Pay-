@@ -1,4 +1,4 @@
-export type BuiltInPageSlug = 'home' | 'about' | 'pay' | 'contact' | 'login' | 'tutorials';
+export type BuiltInPageSlug = 'home' | 'about' | 'pay' | 'contact' | 'login' | 'tutorials' | 'register';
 
 export type FontChoice =
   | 'Plus Jakarta Sans'
@@ -59,6 +59,7 @@ export interface MenuItem {
   pageTitle?: string;
   pageBody?: string;
   showToCustomer?: boolean;
+  adminOnly?: boolean;
   showInHeader: boolean;
   showInFooter: boolean;
   sortOrder: number;
@@ -95,6 +96,7 @@ export interface CustomerPublicRecord {
   paymentStatus: 'paid' | 'pending';
   paidAt: string | null;
   createdAt: string;
+  hasAccount?: boolean;
 }
 
 export interface AdminCustomerSummary {
@@ -136,6 +138,42 @@ export interface TutorialVideo {
   fileSizeBytes: number;
   sortOrder: number;
   isPublished: boolean;
+  createdAt: string;
+}
+
+export interface BrevoConfigView {
+  hasBrevoApiKey: boolean;
+  brevoApiKeyMasked: string;
+  senderEmail: string;
+  senderName: string;
+  replyTo: string;
+  autoSendActivationEmail: boolean;
+  autoSendWelcomeEmail: boolean;
+}
+
+export interface EmailTemplate {
+  id: number;
+  slug: string;
+  name: string;
+  subject: string;
+  htmlBody: string;
+  textBody: string;
+  category: 'transactional' | 'reminder' | 'announcement';
+  isActive: boolean;
+  updatedAt: string;
+  createdAt: string;
+}
+
+export interface EmailLogRecord {
+  id: number;
+  recipientEmail: string;
+  recipientName: string;
+  subject: string;
+  templateSlug: string;
+  provider: string;
+  messageId: string;
+  status: 'sent' | 'failed';
+  errorMessage: string;
   createdAt: string;
 }
 

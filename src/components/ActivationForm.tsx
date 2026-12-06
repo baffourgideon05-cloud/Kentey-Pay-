@@ -1,4 +1,4 @@
-import { ArrowRight, Eye, EyeOff, Lock, ShieldCheck, Smartphone } from 'lucide-react';
+import { ArrowRight, Lock, ShieldCheck, Smartphone, UserPlus } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import { api, formatGhs, type PaymentVerifyResponse } from '../lib/api.ts';
 import type { ContentConfig, ThemeConfig } from '../types.ts';
@@ -7,28 +7,30 @@ interface ActivationFormProps {
   activationFeeGhs: number;
   paystackConfigured: boolean;
   siteLoaded: boolean;
+  customerToken?: string | null;
   content: ContentConfig;
   theme: ThemeConfig;
   onPaymentVerified: (result: PaymentVerifyResponse) => void;
   onGoToLogin: () => void;
+  onGoToRegister: () => void;
 }
 
 export function ActivationForm({
   activationFeeGhs,
   paystackConfigured,
   siteLoaded,
+  customerToken,
   content,
   theme,
   onPaymentVerified,
   onGoToLogin,
+  onGoToRegister,
 }: ActivationFormProps) {
   const [fullName, setFullName] = useState('');
   const [storeName, setStoreName] = useState('');
   const [email, setEmail] = useState('');
   const [phone, setPhone] = useState('');
   const [recommendedBy, setRecommendedBy] = useState('');
-  const [password, setPassword] = useState('');
-  const [showPassword, setShowPassword] = useState(false);
 
   const [submitting, setSubmitting] = useState(false);
   const [verifyingRef, setVerifyingRef] = useState<string | null>(null);
@@ -74,21 +76,19 @@ export function ActivationForm({
       setError('Please enter a valid Ghana phone number (e.g. 024 000 0000).');
       return;
     }
-    if (password.length < 6) {
-      setError('Please create a password with at least 6 characters.');
-      return;
-    }
 
     setSubmitting(true);
     try {
-      const init = await api.initializePayment({
-        fullName: fullName.trim(),
-        storeName: storeName.trim(),
-        email: email.trim(),
-        phone: phone.trim(),
-        recommendedBy: recommendedBy.trim(),
-        password,
-      });
+      const init = await api.initializePayment(
+        {
+          fullName: fullName.trim(),
+          storeName: storeName.trim(),
+          email: email.trim(),
+          phone: phone.trim(),
+          recommendedBy: recommendedBy.trim(),
+        },
+        customerToken,
+      );
 
       if (init.authorizationUrl) {
         setFallbackCheckoutUrl(init.authorizationUrl);
@@ -240,51 +240,22 @@ export function ActivationForm({
           </div>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <div>
-            <label htmlFor="recommendedBy" className="block text-sm font-medium mb-1.5">
-              Who Recommended You?{' '}
-              <span className="text-xs font-normal" style={{ color: theme.mutedTextColor }}>
-                (Optional)
-              </span>
-            </label>
-            <input
-              id="recommendedBy"
-              name="recommendedBy"
-              type="text"
-              placeholder="Name or partner code"
-              value={recommendedBy}
-              onChange={(e) => setRecommendedBy(e.target.value)}
-              className="w-full min-h-[44px] rounded-xl border border-black/15 bg-white px-3.5 py-2.5 text-sm text-neutral-900 placeholder:text-neutral-400 focus:outline-none focus:ring-2 focus:ring-offset-1"
-            />
-          </div>
-
-          <div>
-            <label htmlFor="password" className="block text-sm font-medium mb-1.5">
-              Create Password <span className="text-red-600">*</span>
-            </label>
-            <div className="relative">
-              <input
-                id="password"
-                name="password"
-                type={showPassword ? 'text' : 'password'}
-                required
-                autoComplete="new-password"
-                placeholder="Min. 6 characters"
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                className="w-full min-h-[44px] rounded-xl border border-black/15 bg-white pl-3.5 pr-11 py-2.5 text-sm text-neutral-900 placeholder:text-neutral-400 focus:outline-none focus:ring-2 focus:ring-offset-1"
-              />
-              <button
-                type="button"
-                onClick={() => setShowPassword((prev) => !prev)}
-                aria-label={showPassword ? 'Hide password' : 'Show password'}
-                className="absolute right-1 top-1/2 -translate-y-1/2 min-h-[40px] min-w-[40px] flex items-center justify-center text-neutral-500 hover:text-neutral-800"
-              >
-                {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
-              </button>
-            </div>
-          </div>
+        <div>
+          <label htmlFor="recommendedBy" className="block text-sm font-medium mb-1.5">
+            Who Recommended You?{' '}
+            <span className="text-xs font-normal" style={{ color: theme.mutedTextColor }}>
+              (Optional)
+            </span>
+          </label>
+          <input
+            id="recommendedBy"
+            name="recommendedBy"
+            type="text"
+            placeholder="Name or partner referral code"
+            value={recommendedBy}
+            onChange={(e) => setRecommendedBy(e.target.value)}
+            className="w-full min-h-[44px] rounded-xl border border-black/15 bg-white px-3.5 py-2.5 text-sm text-neutral-900 placeholder:text-neutral-400 focus:outline-none focus:ring-2 focus:ring-offset-1"
+          />
         </div>
 
         <button
@@ -329,15 +300,26 @@ export function ActivationForm({
             <ShieldCheck className="w-4 h-4 shrink-0" style={{ color: theme.primaryColor }} aria-hidden="true" />
             <span>Verified directly via Paystack Ghana</span>
           </span>
-          <button
-            type="button"
-            onClick={onGoToLogin}
-            className="inline-flex items-center gap-1 font-medium underline underline-offset-4 hover:opacity-80 cursor-pointer min-h-[36px]"
-            style={{ color: theme.primaryColor }}
-          >
-            <Lock className="w-3.5 h-3.5" aria-hidden="true" />
-            <span>Already paid? Login here</span>
-          </button>
+          <div className="flex items-center gap-4 flex-wrap">
+            <button
+              type="button"
+              onClick={onGoToRegister}
+              className="inline-flex items-center gap-1 font-medium underline underline-offset-4 hover:opacity-80 cursor-pointer min-h-[36px]"
+              style={{ color: theme.primaryColor }}
+            >
+              <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Create Account</span>
+            </button>
+            <button
+              type="button"
+              onClick={onGoToLogin}
+              className="inline-flex items-center gap-1 font-medium underline underline-offset-4 hover:opacity-80 cursor-pointer min-h-[36px]"
+              style={{ color: theme.primaryColor }}
+            >
+              <Lock className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>Client Login</span>
+            </button>
+          </div>
         </div>
       </div>
     </div>

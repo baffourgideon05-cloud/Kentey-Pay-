@@ -1,22 +1,28 @@
 import { Clock, Mail, MapPin, Menu, Phone, X } from 'lucide-react';
-import { lazy, Suspense, useEffect, useState } from 'react';
+import { Suspense, useEffect, useState } from 'react';
 import { ActivationForm } from './components/ActivationForm.tsx';
+import { CreateAccountPage } from './components/CreateAccountPage.tsx';
+import { CustomerPortal } from './components/CustomerPortal.tsx';
+import { PaymentSuccessView } from './components/PaymentSuccessView.tsx';
 import { ResilientImage } from './components/ResilientImage.tsx';
+import { TutorialsPage } from './components/TutorialsPage.tsx';
 import { api, formatGhs, type PaymentVerifyResponse } from './lib/api.ts';
 import { DEFAULT_CONTENT, DEFAULT_MENU, DEFAULT_SETTINGS, DEFAULT_THEME } from './lib/defaults.ts';
+import { loadPublicSiteFromFirestore } from './lib/firestoreStore.ts';
+import { lazyWithRetry } from './lib/lazyWithRetry.ts';
+import {
+  isPlainObject,
+  isValidPublicSiteConfig,
+  normalizePublicSiteConfig,
+  safeJsonParse,
+  safeStorageGet,
+  safeStorageRemove,
+  safeStorageSet,
+} from './lib/safe.ts';
 import type { CustomerPublicRecord, MenuItem, PublicSiteConfig } from './types.ts';
 
-const AdminPortal = lazy(() =>
+const AdminPortal = lazyWithRetry(() =>
   import('./components/AdminPortal.tsx').then((m) => ({ default: m.AdminPortal })),
-);
-const CustomerPortal = lazy(() =>
-  import('./components/CustomerPortal.tsx').then((m) => ({ default: m.CustomerPortal })),
-);
-const PaymentSuccessView = lazy(() =>
-  import('./components/PaymentSuccessView.tsx').then((m) => ({ default: m.PaymentSuccessView })),
-);
-const TutorialsPage = lazy(() =>
-  import('./components/TutorialsPage.tsx').then((m) => ({ default: m.TutorialsPage })),
 );
 
 const SITE_CACHE_KEY = 'kentepay_public_site_v2';
@@ -33,43 +39,62 @@ const INITIAL_SITE: PublicSiteConfig = {
 };
 
 function readCachedSiteConfig(): PublicSiteConfig {
-  try {
-    window.localStorage.removeItem(LEGACY_SITE_CACHE_KEY);
-    const raw = window.localStorage.getItem(SITE_CACHE_KEY);
-    if (!raw) return INITIAL_SITE;
-    const parsed = JSON.parse(raw) as Partial<PublicSiteConfig>;
-    if (!parsed || !parsed.theme || !parsed.content || !Array.isArray(parsed.menu)) {
-      return INITIAL_SITE;
-    }
-    return {
-      ...INITIAL_SITE,
-      ...parsed,
-      paystackConfigured: true,
-      theme: { ...DEFAULT_THEME, ...parsed.theme },
-      content: { ...DEFAULT_CONTENT, ...parsed.content },
-    };
-  } catch {
+  safeStorageRemove(LEGACY_SITE_CACHE_KEY);
+  const raw = safeStorageGet(SITE_CACHE_KEY);
+  if (!raw) return INITIAL_SITE;
+  const parsed = safeJsonParse<unknown>(raw, null);
+  if (!isValidPublicSiteConfig(parsed)) {
+    safeStorageRemove(SITE_CACHE_KEY);
     return INITIAL_SITE;
   }
+  return {
+    ...normalizePublicSiteConfig(parsed),
+    paystackConfigured: true,
+  };
 }
 
 function writeCachedSiteConfig(data: PublicSiteConfig): void {
   try {
-    window.localStorage.setItem(SITE_CACHE_KEY, JSON.stringify(data));
+    safeStorageSet(SITE_CACHE_KEY, JSON.stringify(data));
   } catch {
-    // Ignore storage quota errors
+    // Ignore serialization/storage errors
+  }
+}
+
+function safeReplaceUrl(nextUrl: string): void {
+  try {
+    window.history.replaceState({}, '', nextUrl);
+  } catch {
+    // Ignore restricted webview history errors
+  }
+}
+
+function safeScrollTop(): void {
+  try {
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  } catch {
+    try {
+      window.scrollTo(0, 0);
+    } catch {
+      // Ignore
+    }
   }
 }
 
 function resolveInitialPage(): string {
-  const hash = window.location.hash.replace(/^#\/?/, '').trim();
-  if (hash && hash !== 'admin') return hash;
+  try {
+    const hash = (window.location.hash || '').replace(/^#\/?/, '').trim();
+    if (hash && hash !== 'admin') return hash;
+  } catch {
+    // Ignore
+  }
   return 'home';
 }
 
 export default function App() {
   const [site, setSite] = useState<PublicSiteConfig>(readCachedSiteConfig);
   const [siteLoaded, setSiteLoaded] = useState(false);
+  const [demoMode, setDemoMode] = useState(false);
   const [activeSlug, setActiveSlug] = useState<string>(resolveInitialPage);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
@@ -78,6 +103,7 @@ export default function App() {
   const [customer, setCustomer] = useState<CustomerPublicRecord | null>(null);
   const [adminToken, setAdminToken] = useState<string | null>(null);
   const [adminEmail, setAdminEmail] = useState<string>('');
+  const [adminMenu, setAdminMenu] = useState<MenuItem[] | null>(null);
   const [showAdminArea, setShowAdminArea] = useState<boolean>(false);
   const [successReceipt, setSuccessReceipt] = useState<PaymentVerifyResponse | null>(null);
   const [callbackError, setCallbackError] = useState<string | null>(null);
@@ -89,20 +115,39 @@ export default function App() {
 
     async function loadSite(attempt = 0) {
       try {
-        const data = await api.getSite();
+        const raw = await api.getSite();
         if (cancelled) return;
-        setSite(data);
-        writeCachedSiteConfig(data);
+        if (!isValidPublicSiteConfig(raw)) {
+          throw new Error('Backend returned unexpected site configuration format.');
+        }
+        const normalized = normalizePublicSiteConfig(raw);
+        setSite(normalized);
+        writeCachedSiteConfig(normalized);
+        setDemoMode(false);
         setSiteLoaded(true);
-      } catch {
+      } catch (err) {
         if (cancelled) return;
-        if (attempt < 3) {
+        const message = err instanceof Error ? err.message : '';
+        const isStaticHostFallback =
+          message.includes('received HTML') || message.includes('unexpected site configuration');
+
+        if (!isStaticHostFallback && attempt < 2) {
           timer = window.setTimeout(() => {
             void loadSite(attempt + 1);
-          }, 800 * (attempt + 1));
-        } else {
-          setSiteLoaded(true);
+          }, 700 * (attempt + 1));
+          return;
         }
+
+        const firestoreSite = await loadPublicSiteFromFirestore().catch(() => null);
+        if (cancelled) return;
+        if (firestoreSite) {
+          setSite(firestoreSite);
+          writeCachedSiteConfig(firestoreSite);
+          setDemoMode(false);
+        } else {
+          setDemoMode(true);
+        }
+        setSiteLoaded(true);
       }
     }
 
@@ -116,13 +161,13 @@ export default function App() {
   // Sync URL hash for clean back/forward navigation (never expose #admin)
   useEffect(() => {
     if (window.location.hash === '#admin' || window.location.hash === '#/admin') {
-      window.history.replaceState({}, '', window.location.pathname + window.location.search);
+      safeReplaceUrl(window.location.pathname + window.location.search);
     }
     const onHashChange = () => {
-      const raw = window.location.hash.replace(/^#\/?/, '').trim() || 'home';
+      const raw = (window.location.hash || '').replace(/^#\/?/, '').trim() || 'home';
       if (raw === 'admin') {
         setActiveSlug('home');
-        window.history.replaceState({}, '', window.location.pathname + window.location.search);
+        safeReplaceUrl(window.location.pathname + window.location.search);
       } else {
         setActiveSlug(raw);
       }
@@ -134,43 +179,63 @@ export default function App() {
 
   // Detect Paystack redirect callback reference (?paystack_ref=... or ?reference=...)
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const ref = params.get('paystack_ref') || params.get('reference') || params.get('trxref');
+    let ref: string | null = null;
+    try {
+      const params = new URLSearchParams(window.location.search);
+      ref = params.get('paystack_ref') || params.get('reference') || params.get('trxref');
+    } catch {
+      ref = null;
+    }
     if (!ref) return;
 
+    let cancelled = false;
     setVerifyingCallback(true);
-    api
-      .verifyPayment(ref)
-      .then((res) => {
+
+    async function verifyCallbackRef(reference: string) {
+      try {
+        const res = await api.verifyPayment(reference);
+        if (cancelled) return;
+        if (!isPlainObject(res) || !isPlainObject(res.customer) || typeof res.token !== 'string') {
+          throw new Error('Unexpected verification response from server.');
+        }
         setCustomerToken(res.token);
         setCustomer(res.customer);
         setSuccessReceipt(res);
         setActiveSlug('success');
-        window.history.replaceState({}, '', window.location.pathname + '#success');
-      })
-      .catch((err) => {
+        safeReplaceUrl(window.location.pathname + '#success');
+      } catch (err) {
+        if (cancelled) return;
         setCallbackError(
           err instanceof Error ? err.message : 'Unable to verify Paystack transaction.',
         );
-      })
-      .finally(() => {
-        setVerifyingCallback(false);
-      });
+      } finally {
+        if (!cancelled) setVerifyingCallback(false);
+      }
+    }
+
+    void verifyCallbackRef(ref);
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // Apply dynamic theme variables and site title immediately
   useEffect(() => {
-    const root = document.documentElement;
-    root.style.setProperty('--site-bg', site.theme.backgroundColor);
-    root.style.setProperty('--site-surface', site.theme.surfaceColor);
-    root.style.setProperty('--site-text', site.theme.textColor);
-    root.style.setProperty('--site-muted', site.theme.mutedTextColor);
-    root.style.setProperty('--site-primary', site.theme.primaryColor);
-    root.style.setProperty('--site-secondary', site.theme.secondaryColor);
-    root.style.setProperty('--site-btn', site.theme.buttonColor);
-    root.style.setProperty('--site-btn-text', site.theme.buttonTextColor);
-    root.style.setProperty('--site-font', `"${site.theme.fontFamily}"`);
-    document.title = site.content.siteName || 'Merchant Activation';
+    try {
+      const root = document.documentElement;
+      root.style.setProperty('--site-bg', site.theme.backgroundColor);
+      root.style.setProperty('--site-surface', site.theme.surfaceColor);
+      root.style.setProperty('--site-text', site.theme.textColor);
+      root.style.setProperty('--site-muted', site.theme.mutedTextColor);
+      root.style.setProperty('--site-primary', site.theme.primaryColor);
+      root.style.setProperty('--site-secondary', site.theme.secondaryColor);
+      root.style.setProperty('--site-btn', site.theme.buttonColor);
+      root.style.setProperty('--site-btn-text', site.theme.buttonTextColor);
+      root.style.setProperty('--site-font', `"${site.theme.fontFamily}"`);
+      document.title = site.content.siteName || 'Merchant Activation';
+    } catch {
+      // Ignore style mutation issues
+    }
   }, [site]);
 
   function navigateTo(slug: string) {
@@ -178,15 +243,19 @@ export default function App() {
     if (safeSlug === 'login' && adminToken) {
       setShowAdminArea(true);
       setMobileMenuOpen(false);
-      window.scrollTo({ top: 0, behavior: 'smooth' });
+      safeScrollTop();
       return;
     }
     setSuccessReceipt(null);
     setShowAdminArea(false);
     setActiveSlug(safeSlug);
     setMobileMenuOpen(false);
-    window.location.hash = safeSlug === 'home' ? '' : `#${safeSlug}`;
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    try {
+      window.location.hash = safeSlug === 'home' ? '' : `#${safeSlug}`;
+    } catch {
+      // Ignore
+    }
+    safeScrollTop();
   }
 
   function handleMenuClick(item: MenuItem) {
@@ -202,7 +271,17 @@ export default function App() {
     setCustomer(res.customer);
     setSuccessReceipt(res);
     setActiveSlug('success');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    safeScrollTop();
+  }
+
+  function handleAdminAuthenticated(tok: string, email: string) {
+    setCustomerToken(null);
+    setCustomer(null);
+    setAdminMenu(null);
+    setAdminToken(tok);
+    setAdminEmail(email);
+    setShowAdminArea(true);
+    safeReplaceUrl(window.location.pathname + window.location.search);
   }
 
   if (adminToken && showAdminArea) {
@@ -210,7 +289,7 @@ export default function App() {
       <Suspense
         fallback={
           <div className="min-h-screen bg-slate-50 flex items-center justify-center text-sm text-slate-600">
-            Loading workspace...
+            Loading...
           </div>
         }
       >
@@ -219,8 +298,18 @@ export default function App() {
           adminEmail={adminEmail}
           site={site}
           onSiteUpdated={(updated) => {
-            setSite(updated);
-            writeCachedSiteConfig(updated);
+            const safeUpdated = normalizePublicSiteConfig(updated);
+            setSite(safeUpdated);
+            writeCachedSiteConfig(safeUpdated);
+          }}
+          onAdminMenuLoaded={(fullMenu) => {
+            setAdminMenu(fullMenu);
+          }}
+          onOpenPagePreview={(slug) => {
+            setShowAdminArea(false);
+            setActiveSlug(slug === 'admin' ? 'home' : slug);
+            setMobileMenuOpen(false);
+            safeScrollTop();
           }}
           onExitAdmin={() => {
             setShowAdminArea(false);
@@ -229,6 +318,7 @@ export default function App() {
           onLogout={() => {
             setAdminToken(null);
             setAdminEmail('');
+            setAdminMenu(null);
             setShowAdminArea(false);
             navigateTo('home');
           }}
@@ -237,22 +327,35 @@ export default function App() {
     );
   }
 
-  const headerLinks = site.menu.filter((m) => m.showToCustomer !== false && m.showInHeader);
-  const footerLinks = site.menu.filter((m) => m.showToCustomer !== false && m.showInFooter);
+  const menuList = adminToken && adminMenu ? adminMenu : Array.isArray(site.menu) ? site.menu : DEFAULT_MENU;
+  const headerLinks = menuList.filter(
+    (m) => m.showToCustomer !== false && !m.adminOnly && m.showInHeader,
+  );
+  const footerLinks = menuList.filter(
+    (m) => m.showToCustomer !== false && !m.adminOnly && m.showInFooter,
+  );
 
   function isPageVisible(slug: string): boolean {
-    const matches = site.menu.filter((m) => m.slug === slug);
+    if (adminToken) return true;
+    const matches = menuList.filter((m) => m.slug === slug);
     if (matches.length === 0) return true;
-    return matches.some((m) => m.showToCustomer !== false);
+    return matches.some((m) => m.showToCustomer !== false && !m.adminOnly);
   }
 
   const tutorialsEnabled = isPageVisible('tutorials');
-  const customPage = site.menu.find(
-    (m) => m.type === 'custom' && m.slug === activeSlug && m.showToCustomer !== false,
-  );
-  const hiddenCustomPage = site.menu.find(
-    (m) => m.type === 'custom' && m.slug === activeSlug && m.showToCustomer === false,
-  );
+  const customPage = menuList.find((m) => {
+    if (m.type !== 'custom' || m.slug !== activeSlug) return false;
+    if (adminToken) return true;
+    return m.showToCustomer !== false && !m.adminOnly;
+  });
+  const hiddenCustomPage = adminToken
+    ? undefined
+    : menuList.find(
+        (m) =>
+          m.type === 'custom' &&
+          m.slug === activeSlug &&
+          (m.showToCustomer === false || Boolean(m.adminOnly)),
+      );
 
   return (
     <div
@@ -376,6 +479,42 @@ export default function App() {
 
       {/* Main Content */}
       <main className="flex-1">
+        {adminToken && (
+          <div className="bg-slate-900 text-white px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-3">
+            <span>
+              Signed in as Admin ({adminEmail}). Admin-only &amp; hidden pages are visible only to
+              you.
+            </span>
+            <button
+              type="button"
+              onClick={() => setShowAdminArea(true)}
+              className="rounded-lg bg-white text-slate-900 px-3 py-1 font-semibold cursor-pointer"
+            >
+              Back to Admin Portal
+            </button>
+          </div>
+        )}
+
+        {!siteLoaded && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="border-b border-black/10 px-4 py-2 text-center text-xs font-medium"
+            style={{ backgroundColor: site.theme.surfaceColor, color: site.theme.mutedTextColor }}
+          >
+            Loading...
+          </div>
+        )}
+
+        {siteLoaded && demoMode && (
+          <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-4">
+            <div className="rounded-xl border border-amber-300 bg-amber-50 px-4 py-2.5 text-xs sm:text-sm text-amber-900">
+              Previewing with default storefront data because the backend API server is not
+              connected on this host.
+            </div>
+          </div>
+        )}
+
         {verifyingCallback && (
           <div className="max-w-3xl mx-auto px-4 pt-8">
             <div className="rounded-xl border border-emerald-200 bg-emerald-50 px-5 py-4 text-sm text-emerald-900 font-medium">
@@ -397,25 +536,22 @@ export default function App() {
 
         {/* SUCCESS / AUTO-REDIRECT VIEW */}
         {activeSlug === 'success' && successReceipt && (
-          <Suspense
-            fallback={
-              <div className="max-w-2xl mx-auto px-4 py-12 text-center text-sm opacity-70">
-                Loading payment receipt...
-              </div>
-            }
-          >
-            <PaymentSuccessView
-              customer={successReceipt.customer}
-              createAccountLink={successReceipt.createAccountLink}
-              theme={site.theme}
-              onOpenPortal={() => navigateTo('login')}
-              onOpenTutorials={tutorialsEnabled ? () => navigateTo('tutorials') : undefined}
-            />
-          </Suspense>
+          <PaymentSuccessView
+            token={customerToken}
+            customer={successReceipt.customer}
+            createAccountLink={successReceipt.createAccountLink}
+            theme={site.theme}
+            onAccountClaimed={(updated) => {
+              setCustomer(updated);
+              setSuccessReceipt((prev) => (prev ? { ...prev, customer: updated } : prev));
+            }}
+            onOpenPortal={() => navigateTo('login')}
+            onOpenTutorials={tutorialsEnabled ? () => navigateTo('tutorials') : undefined}
+          />
         )}
 
         {/* HOME PAGE: Proposition + Hero Image + Live Pre-Payment Registration Form */}
-        {(activeSlug === 'home' || (!customPage && !hiddenCustomPage && !['about', 'pay', 'contact', 'login', 'success', 'tutorials'].includes(activeSlug))) && (
+        {(activeSlug === 'home' || (!customPage && !hiddenCustomPage && !['about', 'pay', 'contact', 'login', 'register', 'create-account', 'success', 'tutorials'].includes(activeSlug))) && (
           <>
             <section className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 pt-8 sm:pt-12 pb-12 sm:pb-16">
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
@@ -483,10 +619,12 @@ export default function App() {
                     activationFeeGhs={site.activationFeeGhs}
                     paystackConfigured={site.paystackConfigured}
                     siteLoaded={siteLoaded}
+                    customerToken={customerToken}
                     content={site.content}
                     theme={site.theme}
                     onPaymentVerified={handlePaymentVerified}
                     onGoToLogin={() => navigateTo('login')}
+                    onGoToRegister={() => navigateTo('register')}
                   />
                 </div>
               </div>
@@ -546,10 +684,12 @@ export default function App() {
                 activationFeeGhs={site.activationFeeGhs}
                 paystackConfigured={site.paystackConfigured}
                 siteLoaded={siteLoaded}
+                customerToken={customerToken}
                 content={site.content}
                 theme={site.theme}
                 onPaymentVerified={handlePaymentVerified}
                 onGoToLogin={() => navigateTo('login')}
+                onGoToRegister={() => navigateTo('register')}
               />
             </section>
           ) : (
@@ -581,23 +721,27 @@ export default function App() {
           )
         )}
 
-        {/* TUTORIAL VIDEOS PAGE (SHAREABLE AFTER-PAYMENT GUIDE) */}
+        {/* TUTORIAL VIDEOS PAGE (PAID CLIENT AREA) */}
         {activeSlug === 'tutorials' && (
-          <Suspense
-            fallback={
-              <div className="max-w-4xl mx-auto px-4 py-12 text-center text-sm opacity-70">
-                Loading video tutorials...
-              </div>
+          <TutorialsPage
+            content={site.content}
+            theme={site.theme}
+            createAccountLink={site.createAccountLink}
+            pageEnabled={tutorialsEnabled}
+            authToken={adminToken || customerToken}
+            isPaidCustomer={Boolean(adminToken) || customer?.paymentStatus === 'paid'}
+            isPendingCustomer={Boolean(customer && customer.paymentStatus !== 'paid')}
+            onAuthenticated={(tok, cust) => {
+              setCustomerToken(tok);
+              setCustomer(cust);
+            }}
+            onAdminAuthenticated={handleAdminAuthenticated}
+            onGoToPay={() =>
+              navigateTo(customer && customer.paymentStatus !== 'paid' ? 'login' : 'pay')
             }
-          >
-            <TutorialsPage
-              content={site.content}
-              theme={site.theme}
-              createAccountLink={site.createAccountLink}
-              pageEnabled={tutorialsEnabled}
-              onBackHome={() => navigateTo('home')}
-            />
-          </Suspense>
+            onGoToRegister={() => navigateTo('register')}
+            onBackHome={() => navigateTo('home')}
+          />
         )}
 
         {/* ABOUT PAGE */}
@@ -778,42 +922,98 @@ export default function App() {
           )
         )}
 
-        {/* CUSTOMER LOGIN & RECEIPT PORTAL */}
-        {activeSlug === 'login' && (
-          <Suspense
-            fallback={
-              <div className="max-w-md mx-auto px-4 py-12 text-center text-sm opacity-70">
-                Loading customer portal...
+        {/* DEDICATED CREATE CLIENT ACCOUNT PAGE */}
+        {(activeSlug === 'register' || activeSlug === 'create-account') && (
+          isPageVisible('register') ? (
+            customer && customerToken ? (
+              <CustomerPortal
+                token={customerToken}
+                customer={customer}
+                createAccountLink={site.createAccountLink}
+                activationFeeGhs={site.activationFeeGhs}
+                content={site.content}
+                theme={site.theme}
+                tutorialsEnabled={tutorialsEnabled}
+                onAuthenticated={(tok, cust) => {
+                  setCustomerToken(tok);
+                  setCustomer(cust);
+                }}
+                onCustomerUpdated={(updated) => setCustomer(updated)}
+                onAdminAuthenticated={handleAdminAuthenticated}
+                onPaymentVerified={handlePaymentVerified}
+                onLogout={() => {
+                  setCustomerToken(null);
+                  setCustomer(null);
+                }}
+                onGoToPay={() => navigateTo('pay')}
+                onGoToRegister={() => navigateTo('register')}
+              />
+            ) : (
+              <CreateAccountPage
+                theme={site.theme}
+                siteName={site.content.siteName}
+                onAccountCreated={(tok, cust) => {
+                  setCustomerToken(tok);
+                  setCustomer(cust);
+                  navigateTo('login');
+                }}
+                onGoToLogin={() => navigateTo('login')}
+                onGoToPay={() => navigateTo('pay')}
+              />
+            )
+          ) : (
+            <section className="max-w-xl mx-auto px-4 sm:px-6 py-14">
+              <div
+                className="rounded-2xl border p-6 sm:p-8 text-center space-y-4"
+                style={{
+                  backgroundColor: site.theme.surfaceColor,
+                  borderColor: 'rgba(20, 23, 26, 0.1)',
+                }}
+              >
+                <h1 className="text-2xl font-bold tracking-tight">Page Currently Unavailable</h1>
+                <p className="text-sm" style={{ color: site.theme.mutedTextColor }}>
+                  This page is currently hidden by the store owner.
+                </p>
+                <button
+                  type="button"
+                  onClick={() => navigateTo('home')}
+                  className="min-h-[44px] rounded-xl px-5 py-2.5 text-sm font-semibold cursor-pointer"
+                  style={{
+                    backgroundColor: site.theme.buttonColor,
+                    color: site.theme.buttonTextColor,
+                  }}
+                >
+                  Back to Home
+                </button>
               </div>
-            }
-          >
-            <CustomerPortal
-              token={customerToken}
-              customer={customer}
-              createAccountLink={site.createAccountLink}
-              activationFeeGhs={site.activationFeeGhs}
-              theme={site.theme}
-              onAuthenticated={(tok, cust) => {
-                setCustomerToken(tok);
-                setCustomer(cust);
-              }}
-              onAdminAuthenticated={(tok, email) => {
-                setCustomerToken(null);
-                setCustomer(null);
-                setAdminToken(tok);
-                setAdminEmail(email);
-                setShowAdminArea(true);
-                window.history.replaceState({}, '', window.location.pathname + window.location.search);
-              }}
-              onPaymentVerified={handlePaymentVerified}
-              onLogout={() => {
-                setCustomerToken(null);
-                setCustomer(null);
-              }}
-              onGoToPay={() => navigateTo('pay')}
-              onOpenTutorials={tutorialsEnabled ? () => navigateTo('tutorials') : undefined}
-            />
-          </Suspense>
+            </section>
+          )
+        )}
+
+        {/* CUSTOMER CLIENT AREA & RECEIPT PORTAL */}
+        {activeSlug === 'login' && (
+          <CustomerPortal
+            token={customerToken}
+            customer={customer}
+            createAccountLink={site.createAccountLink}
+            activationFeeGhs={site.activationFeeGhs}
+            content={site.content}
+            theme={site.theme}
+            tutorialsEnabled={tutorialsEnabled}
+            onAuthenticated={(tok, cust) => {
+              setCustomerToken(tok);
+              setCustomer(cust);
+            }}
+            onCustomerUpdated={(updated) => setCustomer(updated)}
+            onAdminAuthenticated={handleAdminAuthenticated}
+            onPaymentVerified={handlePaymentVerified}
+            onLogout={() => {
+              setCustomerToken(null);
+              setCustomer(null);
+            }}
+            onGoToPay={() => navigateTo('pay')}
+            onGoToRegister={() => navigateTo('register')}
+          />
         )}
 
         {/* CUSTOM ADMIN-CREATED PAGES */}
@@ -826,6 +1026,11 @@ export default function App() {
                 borderColor: 'rgba(20, 23, 26, 0.1)',
               }}
             >
+              {customPage.adminOnly && (
+                <div className="inline-flex items-center rounded-md bg-slate-900 text-white px-2.5 py-1 text-xs font-semibold">
+                  Admin-Only Page (Not Visible to Clients)
+                </div>
+              )}
               <h1 className="text-3xl font-bold tracking-tight">
                 {customPage.pageTitle || customPage.label}
               </h1>

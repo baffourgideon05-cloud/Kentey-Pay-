@@ -23,7 +23,7 @@ export const DEFAULT_CONTENT: ContentConfig = {
   heroImageUrl: '/src/assets/images/hero_ghana_merchant_1795264108461.jpg',
   formTitle: 'Merchant Registration & Payment',
   formSubtitle:
-    'Fill in your store details and choose a password so you can log in anytime to view your receipt and activation link.',
+    'Enter your store details to pay the activation fee securely via Paystack. Create a Client Area account anytime to revisit your receipt and tutorial videos.',
   paymentMethodsNote: 'MTN MoMo · Telecel Cash · AirtelTigo Money · Bank Card · Bank Transfer',
   bannerTitle: 'Built for Ghanaian shop owners and growing brands',
   bannerDescription:
@@ -33,7 +33,7 @@ export const DEFAULT_CONTENT: ContentConfig = {
   aboutLead:
     'This dedicated portal handles activation fee collection and verified payment record-keeping before you launch your storefront.',
   aboutBody:
-    'Once your one-time activation fee is verified, your store details are permanently recorded and you are automatically guided to set up your main store account. You can return here anytime with your email and password to download your payment details or reopen your store creation link.',
+    'Once your one-time activation fee is verified, your store details are permanently recorded and you are automatically guided to set up your main store account. Create your Client Area account before or after payment to download your receipt, watch tutorial videos, or reopen your store creation link anytime.',
   aboutImageUrl: '/src/assets/images/about_merchant_setup_1795264108836.jpg',
   contactHeading: 'Need help with your activation payment?',
   contactDescription:
@@ -85,8 +85,8 @@ export const DEFAULT_MENU: MenuItem[] = [
     slug: 'tutorials',
     type: 'builtin',
     showToCustomer: true,
-    showInHeader: false,
-    showInFooter: false,
+    showInHeader: true,
+    showInFooter: true,
     sortOrder: 3,
   },
   {
@@ -100,6 +100,16 @@ export const DEFAULT_MENU: MenuItem[] = [
     sortOrder: 4,
   },
   {
+    id: 'menu-register',
+    label: 'Create Account',
+    slug: 'register',
+    type: 'builtin',
+    showToCustomer: true,
+    showInHeader: true,
+    showInFooter: true,
+    sortOrder: 5,
+  },
+  {
     id: 'menu-login',
     label: 'Login',
     slug: 'login',
@@ -107,7 +117,7 @@ export const DEFAULT_MENU: MenuItem[] = [
     showToCustomer: true,
     showInHeader: true,
     showInFooter: true,
-    sortOrder: 5,
+    sortOrder: 6,
   },
 ];
 

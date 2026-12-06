@@ -2,13 +2,26 @@ import type {
   AdminCustomerSummary,
   AdminSettingsView,
   AdminTrendsResponse,
+  BrevoConfigView,
   ContentConfig,
   CustomerPublicRecord,
+  EmailLogRecord,
+  EmailTemplate,
   MenuItem,
   PublicSiteConfig,
   ThemeConfig,
   TutorialVideo,
 } from '../types.ts';
+
+import { getViteEnv, isPlainObject } from './safe.ts';
+
+function resolveApiUrl(path: string): string {
+  const baseUrl = getViteEnv('VITE_API_BASE_URL').replace(/\/+$/, '');
+  if (baseUrl && path.startsWith('/')) {
+    return `${baseUrl}${path}`;
+  }
+  return path;
+}
 
 export async function apiRequest<T>(
   path: string,
@@ -19,27 +32,72 @@ export async function apiRequest<T>(
   if (!headers.has('Content-Type') && options.body && typeof options.body === 'string') {
     headers.set('Content-Type', 'application/json');
   }
+  if (!headers.has('Accept')) {
+    headers.set('Accept', 'application/json');
+  }
   if (token) {
     headers.set('Authorization', `Bearer ${token}`);
   }
 
-  const res = await fetch(path, {
-    ...options,
-    headers,
-  });
+  let res: Response;
+  try {
+    res = await fetch(resolveApiUrl(path), {
+      ...options,
+      headers,
+    });
+  } catch (err) {
+    const reason = err instanceof Error ? err.message : 'Network error';
+    throw new Error(`Unable to reach the server (${reason}).`);
+  }
 
-  const contentType = res.headers.get('content-type') || '';
-  const data = contentType.includes('application/json') ? await res.json() : await res.text();
+  const contentType = (res.headers.get('content-type') || '').toLowerCase();
+  const isJsonResponse =
+    contentType.includes('application/json') || contentType.includes('+json');
+
+  let parsedBody: unknown = null;
+  if (isJsonResponse) {
+    try {
+      parsedBody = await res.json();
+    } catch {
+      throw new Error('Server returned invalid JSON data.');
+    }
+  } else {
+    let textBody = '';
+    try {
+      textBody = await res.text();
+    } catch {
+      textBody = '';
+    }
+    const trimmed = textBody.trim();
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      try {
+        parsedBody = JSON.parse(trimmed) as unknown;
+      } catch {
+        parsedBody = null;
+      }
+    }
+    if (parsedBody === null) {
+      if (trimmed.startsWith('<') || contentType.includes('text/html')) {
+        throw new Error(
+          'Backend API is unavailable on this host (received HTML instead of JSON).',
+        );
+      }
+      if (!res.ok) {
+        throw new Error(`Request failed (${res.status})`);
+      }
+      throw new Error('Unexpected non-JSON response from server.');
+    }
+  }
 
   if (!res.ok) {
     const message =
-      typeof data === 'object' && data && 'error' in data
-        ? String((data as { error: unknown }).error)
+      isPlainObject(parsedBody) && 'error' in parsedBody
+        ? String(parsedBody.error)
         : `Request failed (${res.status})`;
     throw new Error(message);
   }
 
-  return data as T;
+  return parsedBody as T;
 }
 
 export function formatGhs(amount: number): string {
@@ -119,26 +177,67 @@ export type UnifiedLoginResponse =
 export const api = {
   getSite: () => apiRequest<PublicSiteConfig>('/api/site'),
 
-  getTutorials: () => apiRequest<{ visible: boolean; videos: TutorialVideo[] }>('/api/tutorials'),
+  getTutorials: (token?: string | null) =>
+    apiRequest<{ visible: boolean; unlocked?: boolean; videos: TutorialVideo[] }>(
+      '/api/tutorials',
+      {},
+      token,
+    ),
 
-  initializePayment: (payload: {
-    fullName: string;
-    storeName: string;
-    email: string;
-    phone: string;
-    recommendedBy: string;
-    password: string;
-  }) =>
-    apiRequest<PaymentInitResponse>('/api/payments/initialize', {
-      method: 'POST',
-      body: JSON.stringify(payload),
-    }),
+  initializePayment: (
+    payload: {
+      fullName: string;
+      storeName: string;
+      email: string;
+      phone: string;
+      recommendedBy: string;
+    },
+    token?: string | null,
+  ) =>
+    apiRequest<PaymentInitResponse>(
+      '/api/payments/initialize',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      token,
+    ),
 
   verifyPayment: (reference: string) =>
     apiRequest<PaymentVerifyResponse>('/api/payments/verify', {
       method: 'POST',
       body: JSON.stringify({ reference }),
     }),
+
+  registerCustomer: (payload: {
+    fullName: string;
+    storeName: string;
+    email: string;
+    phone: string;
+    recommendedBy: string;
+    password: string;
+    confirmPassword: string;
+    paymentReference?: string;
+  }) =>
+    apiRequest<{
+      role: 'customer';
+      token: string;
+      customer: CustomerPublicRecord;
+      createAccountLink: string;
+    }>('/api/customers/register', {
+      method: 'POST',
+      body: JSON.stringify(payload),
+    }),
+
+  setCustomerPassword: (token: string, password: string, confirmPassword: string) =>
+    apiRequest<{ customer: CustomerPublicRecord }>(
+      '/api/customers/set-password',
+      {
+        method: 'POST',
+        body: JSON.stringify({ password, confirmPassword }),
+      },
+      token,
+    ),
 
   customerLogin: (email: string, password: string) =>
     apiRequest<UnifiedLoginResponse>('/api/customers/login', {
@@ -228,6 +327,9 @@ export const api = {
       },
       token,
     ),
+
+  adminGetMenu: (token: string) =>
+    apiRequest<{ menu: MenuItem[] }>('/api/admin/menu', {}, token),
 
   adminSaveMenu: (token: string, items: MenuItem[]) =>
     apiRequest<{ menu: MenuItem[]; site: PublicSiteConfig }>(
@@ -357,4 +459,140 @@ export const api = {
       { method: 'DELETE' },
       token,
     ),
+
+  adminGetEmailConfig: (token: string) =>
+    apiRequest<{ config: BrevoConfigView }>('/api/admin/email/config', {}, token),
+
+  adminSaveEmailConfig: (
+    token: string,
+    payload: {
+      brevoApiKey?: string;
+      senderEmail: string;
+      senderName: string;
+      replyTo: string;
+      autoSendActivationEmail: boolean;
+      autoSendWelcomeEmail: boolean;
+    },
+  ) =>
+    apiRequest<{ config: BrevoConfigView }>(
+      '/api/admin/email/config',
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      },
+      token,
+    ),
+
+  adminTestEmailConfig: (
+    token: string,
+    payload: { brevoApiKey?: string; testRecipientEmail?: string },
+  ) =>
+    apiRequest<{
+      connected: boolean;
+      accountEmail: string;
+      companyName: string;
+      testMessageId: string;
+    }>(
+      '/api/admin/email/test',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      token,
+    ),
+
+  adminListEmailTemplates: (token: string) =>
+    apiRequest<{ templates: EmailTemplate[] }>('/api/admin/email/templates', {}, token),
+
+  adminCreateEmailTemplate: (
+    token: string,
+    payload: {
+      name: string;
+      slug?: string;
+      subject: string;
+      htmlBody: string;
+      textBody: string;
+      category: 'transactional' | 'reminder' | 'announcement';
+      isActive: boolean;
+    },
+  ) =>
+    apiRequest<{ template: EmailTemplate }>(
+      '/api/admin/email/templates',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      token,
+    ),
+
+  adminUpdateEmailTemplate: (
+    token: string,
+    id: number,
+    payload: {
+      name?: string;
+      subject?: string;
+      htmlBody?: string;
+      textBody?: string;
+      category?: 'transactional' | 'reminder' | 'announcement';
+      isActive?: boolean;
+    },
+  ) =>
+    apiRequest<{ template: EmailTemplate }>(
+      `/api/admin/email/templates/${id}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(payload),
+      },
+      token,
+    ),
+
+  adminDeleteEmailTemplate: (token: string, id: number) =>
+    apiRequest<{ deleted: boolean; id: number }>(
+      `/api/admin/email/templates/${id}`,
+      { method: 'DELETE' },
+      token,
+    ),
+
+  adminSendEmail: (
+    token: string,
+    payload: {
+      customerId?: number;
+      toEmail?: string;
+      toName?: string;
+      templateId?: number;
+      subject?: string;
+      htmlBody?: string;
+      textBody?: string;
+    },
+  ) =>
+    apiRequest<{ sent: boolean; messageId: string; toEmail: string }>(
+      '/api/admin/email/send',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      token,
+    ),
+
+  adminBroadcastEmail: (
+    token: string,
+    payload: {
+      audience: 'all' | 'paid' | 'pending';
+      templateId?: number;
+      subject?: string;
+      htmlBody?: string;
+      textBody?: string;
+    },
+  ) =>
+    apiRequest<{ total: number; sent: number; failed: number; firstError?: string }>(
+      '/api/admin/email/broadcast',
+      {
+        method: 'POST',
+        body: JSON.stringify(payload),
+      },
+      token,
+    ),
+
+  adminListEmailLogs: (token: string, limit = 60) =>
+    apiRequest<{ logs: EmailLogRecord[] }>(`/api/admin/email/logs?limit=${limit}`, {}, token),
 };
